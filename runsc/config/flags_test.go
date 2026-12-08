@@ -50,6 +50,7 @@ var boolFlagAllowlist = map[string]struct{}{
 	"gvisor-marker-file":               {},
 	"ignore-cgroups":                   {},
 	"iouring":                          {},
+	"kvm-anonymous-ksm":                {},
 	"kvm-use-cpu-nums":                 {},
 	"lisafs":                           {},
 	"log-packets":                      {},

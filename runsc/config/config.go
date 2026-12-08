@@ -407,6 +407,10 @@ type Config struct {
 	// AppHugePages enables support for application huge pages.
 	AppHugePages bool `flag:"app-huge-pages"`
 
+	// KVMAnonymousKSM backs the sandbox MemoryFile with private anonymous
+	// memory advised with MADV_MERGEABLE (Linux KSM). Only supported on KVM.
+	KVMAnonymousKSM bool `flag:"kvm-anonymous-ksm"`
+
 	// NVProxy enables support for Nvidia GPUs.
 	NVProxy bool `flag:"nvproxy"`
 
@@ -612,6 +616,9 @@ func (c *Config) Validate() error {
 	if c.Overlay && c.Overlay2.Enabled() {
 		// Deprecated flag was used together with flag that replaced it.
 		return fmt.Errorf("overlay flag has been replaced with overlay2 flag")
+	}
+	if c.KVMAnonymousKSM && c.Platform != "kvm" {
+		return fmt.Errorf("--kvm-anonymous-ksm requires --platform=kvm, got %q", c.Platform)
 	}
 	if overlay2 := c.GetOverlay2(); c.FileAccess == FileAccessShared && overlay2.Enabled() {
 		return fmt.Errorf("overlay flag is incompatible with shared file access for rootfs")

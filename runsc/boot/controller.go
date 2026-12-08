@@ -428,7 +428,10 @@ func (cm *containerManager) Restore(o *sentryapi.RestoreOpts, reply *sentryapi.R
 	}
 
 	// Create the main MemoryFile.
-	cm.restorer.mainMF, err = createMemoryFile(cm.l.root.conf.AppHugePages, cm.l.hostTHP)
+	if cm.l.root.conf.KVMAnonymousKSM {
+		return fmt.Errorf("restore is not supported with --kvm-anonymous-ksm")
+	}
+	cm.restorer.mainMF, err = createMemoryFile(cm.l.root.conf.AppHugePages, cm.l.hostTHP, false)
 	if err != nil {
 		return fmt.Errorf("creating memory file: %v", err)
 	}

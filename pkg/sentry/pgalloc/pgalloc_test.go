@@ -732,3 +732,59 @@ func TestZeroDiskBackedPanicsOnNonzeroUnwritablePage(t *testing.T) {
 	}()
 	zeroDiskBacked(fd, 0, m)
 }
+
+func TestAnonymousMergeableMemoryFile(t *testing.T) {
+	mf, err := NewMemoryFile(nil, MemoryFileOpts{
+		AnonymousMergeable:      true,
+		DisableMemoryAccounting: true,
+	})
+	if err != nil {
+		t.Fatalf("NewMemoryFile(AnonymousMergeable) failed: %v", err)
+	}
+	defer mf.Destroy()
+
+	if got := mf.FD(); got != -1 {
+		t.Fatalf("mf.FD() = %d, want -1", got)
+	}
+
+	const allocLen = 2 * hostarch.PageSize
+	fr, err := mf.Allocate(allocLen, AllocOpts{Mode: AllocateAndCommit})
+	if err != nil {
+		t.Fatalf("Allocate failed: %v", err)
+	}
+	defer mf.DecRef(fr)
+
+	ims, err := mf.MapInternal(fr, hostarch.ReadWrite)
+	if err != nil {
+		t.Fatalf("MapInternal failed: %v", err)
+	}
+	for !ims.IsEmpty() {
+		s := ims.Head().ToSlice()
+		for i := range s {
+			s[i] = 0x5a
+		}
+		ims = ims.Tail()
+	}
+
+	total, err := mf.TotalUsage()
+	if err != nil {
+		t.Fatalf("TotalUsage failed: %v", err)
+	}
+	if total < allocLen {
+		t.Fatalf("TotalUsage() = %d, want >= %d", total, allocLen)
+	}
+
+	mf.Decommit(fr)
+
+	ims, err = mf.MapInternal(fr, hostarch.Read)
+	if err != nil {
+		t.Fatalf("MapInternal after Decommit failed: %v", err)
+	}
+	for !ims.IsEmpty() {
+		s := ims.Head().ToSlice()
+		if idx := slices.IndexFunc(s, func(b byte) bool { return b != 0 }); idx >= 0 {
+			t.Fatalf("Decommit left byte %d nonzero: %#x", idx, s[idx])
+		}
+		ims = ims.Tail()
+	}
+}

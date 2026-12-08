@@ -1,0 +1,80 @@
+name: Build KSM Release
+
+on:
+  push:
+    tags:
+      - "release-ksm-*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to create and publish (e.g. release-ksm-20261207.0)"
+        required: true
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-x86_64:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.release_tag }}"
+            git tag -f "$TAG" HEAD
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests for KSM changes
+        run: |
+          bazel test //pkg/sentry/pgalloc:pgalloc_test //runsc/config:config_test
+
+      - name: Build optimized release tarball
+        run: |
+          bazel build -c opt --stamp //debian:gvisor-release-tar-bz2
+          TAR_PATH="$(bazel cquery --output=files -c opt //debian:gvisor-release-tar-bz2 | head -n 1)"
+          mkdir -p dist
+          cp "$TAR_PATH" dist/gvisor-x86_64.tar.bz2
+
+      - name: Verify runsc version and compute checksums
+        run: |
+          mkdir -p dist/unpacked
+          tar -xjf dist/gvisor-x86_64.tar.bz2 -C dist/unpacked
+          VERSION_OUT="$(dist/unpacked/runsc --version)"
+          echo "$VERSION_OUT"
+          echo "$VERSION_OUT" | grep -q "runsc version ${{ steps.tag.outputs.tag }}"
+          (
+            cd dist
+            sha256sum gvisor-x86_64.tar.bz2 > SHA256SUMS.txt
+            cd unpacked
+            find . -type f | sed 's|^\./||' | sort | xargs sha256sum >> ../SHA256SUMS.txt
+          )
+          cat dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.tag.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/gvisor-x86_64.tar.bz2 dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" \
+              dist/gvisor-x86_64.tar.bz2 \
+              dist/SHA256SUMS.txt \
+              --title "$TAG" \
+              --notes-file dist/SHA256SUMS.txt
+          fi
