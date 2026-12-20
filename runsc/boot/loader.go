@@ -860,7 +860,7 @@ func New(args Args) (*Loader, error) {
 	}
 
 	// Create memory file.
-	mf, err := createMemoryFile(args.Conf.AppHugePages, args.HostTHP)
+	mf, err := createMemoryFile(args.Conf.AppHugePages, args.HostTHP, args.Conf.KVMAnonymousKSM == config.KVMAnonymousKSMEnabled)
 	if err != nil {
 		return nil, fmt.Errorf("creating memory file: %w", err)
 	}
@@ -1289,19 +1289,24 @@ func createPlatform(conf *config.Config, numCPU int, deviceFile *fd.FD, sandboxI
 	return plat, nil
 }
 
-func createMemoryFile(appHugePages bool, hostTHP HostTHP) (*pgalloc.MemoryFile, error) {
+func createMemoryFile(appHugePages bool, hostTHP HostTHP, anonymousKSM bool) (*pgalloc.MemoryFile, error) {
+	mfopts := pgalloc.MemoryFileOpts{
+		// We can't enable pgalloc.MemoryFileOpts.UseHostMemcgPressure even if
+		// there are memory cgroups specified, because at this point we're already
+		// in a mount namespace in which the relevant cgroupfs is not visible.
+	}
+	if anonymousKSM {
+		log.Infof("Enabling KVM anonymous KSM-mergeable MemoryFile (disabling application huge pages)")
+		mfopts.AnonymousMergeable = true
+		return pgalloc.NewMemoryFile(nil, mfopts)
+	}
+
 	const memfileName = "runsc-memory"
 	memfd, err := memutil.CreateMemFD(memfileName, 0)
 	if err != nil {
 		return nil, fmt.Errorf("error creating memfd: %w", err)
 	}
 	memfile := os.NewFile(uintptr(memfd), memfileName)
-
-	mfopts := pgalloc.MemoryFileOpts{
-		// We can't enable pgalloc.MemoryFileOpts.UseHostMemcgPressure even if
-		// there are memory cgroups specified, because at this point we're already
-		// in a mount namespace in which the relevant cgroupfs is not visible.
-	}
 	if appHugePages {
 		switch hostTHP.ShmemEnabled {
 		case "":
@@ -1567,7 +1572,7 @@ func (l *Loader) installSeccompFilters(hostFS filter.HostFSAccess) error {
 			HostNetwork:           hostnet,
 			HostNetworkRawSockets: hostnet && l.root.conf.EnableRaw,
 			HostFS:                hostFS,
-			NoMadvFree:            !madvFree,
+			NoMadvFree:            !madvFree || l.root.conf.KVMAnonymousKSM == config.KVMAnonymousKSMEnabled,
 			ProcSelfFD:            uint32(l.procSelfFD),
 			ProfileEnable:         l.root.conf.ProfileEnable,
 			NVProxy:               nvproxyEnabled,
