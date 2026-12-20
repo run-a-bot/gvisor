@@ -863,7 +863,7 @@ func New(args Args) (*Loader, error) {
 	}
 
 	// Create memory file.
-	mf, err := createMemoryFile(args.Conf.AppHugePages, args.HostTHP, args.Conf.KVMAnonymousKSM)
+	mf, err := createMemoryFile(args.Conf.AppHugePages, args.HostTHP, args.Conf.KVMAnonymousKSM == config.KVMAnonymousKSMEnabled)
 	if err != nil {
 		return nil, fmt.Errorf("creating memory file: %w", err)
 	}

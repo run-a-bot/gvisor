@@ -144,7 +144,7 @@ func RegisterFlags(flagSet *flag.FlagSet) {
 
 	// Flags that control sandbox runtime behavior: MM related.
 	flagSet.Bool("app-huge-pages", true, "enable use of huge pages for application memory; requires /sys/kernel/mm/transparent_hugepage/shmem_enabled = advise")
-	flagSet.Bool("kvm-anonymous-ksm", false, "on KVM, back sandbox MemoryFile with private anonymous memory advised with MADV_MERGEABLE for Linux KSM deduplication")
+	flagSet.Var(KVMAnonymousKSMDisabled.Ptr(), "kvm-anonymous-ksm", "on KVM, back sandbox MemoryFile with private anonymous memory advised with MADV_MERGEABLE for Linux KSM deduplication: disabled (default) or enabled.")
 
 	// Flags that control sandbox runtime behavior: FS related.
 	flagSet.Var(fileAccessTypePtr(FileAccessExclusive), "file-access", "specifies which filesystem validation to use for the root mount: exclusive (default), shared.")
