@@ -891,10 +891,27 @@ func (i *directfsInode) readlink() (string, error) {
 	return "", unix.ENOMEM
 }
 
-func (i *directfsInode) statfs() (linux.Statfs, error) {
+func (i *directfsInode) statfs(ctx context.Context) (linux.Statfs, error) {
 	var statFS unix.Statfs_t
 	if err := unix.Fstatfs(i.controlFD, &statFS); err != nil {
 		return linux.Statfs{}, err
+	}
+	if i.fs.iopts.BtrfsQgroupStatFS && statFS.Type == unix.BTRFS_SUPER_MAGIC {
+		rootLisa := i.fs.root.inode.impl.(*directfsInode).controlFDLisa
+		var lisaStatFS lisafs.StatFS
+		if err := rootLisa.StatFSTo(ctx, &lisaStatFS); err != nil {
+			return linux.Statfs{}, err
+		}
+		return linux.Statfs{
+			BlockSize:       lisaStatFS.BlockSize,
+			FragmentSize:    lisaStatFS.BlockSize,
+			Blocks:          lisaStatFS.Blocks,
+			BlocksFree:      lisaStatFS.BlocksFree,
+			BlocksAvailable: lisaStatFS.BlocksAvailable,
+			Files:           lisaStatFS.Files,
+			FilesFree:       lisaStatFS.FilesFree,
+			NameLength:      lisaStatFS.NameLength,
+		}, nil
 	}
 	return linux.Statfs{
 		BlockSize:       statFS.Bsize,
