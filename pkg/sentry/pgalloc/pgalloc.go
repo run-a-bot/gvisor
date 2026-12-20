@@ -403,6 +403,12 @@ type MemoryFileOpts struct {
 	// lseek(SEEK_DATA/SEEK_HOLE) to skip host holes, and will instead scan all
 	// possibly-committed pages directly.
 	DisableSeekData bool
+
+	// If AnonymousMergeable is true, MemoryFile backs chunks with
+	// MAP_PRIVATE|MAP_ANONYMOUS mappings advised with MADV_MERGEABLE (KSM)
+	// instead of a host file. Requires a nil file in NewMemoryFile and is
+	// incompatible with DiskBackedFile, FD/DataFD callers, and save/restore.
+	AnonymousMergeable bool
 }
 
 // DelayedEvictionType is the type of MemoryFileOpts.DelayedEviction.
@@ -451,9 +457,18 @@ func NewMemoryFile(file *os.File, opts MemoryFileOpts) (*MemoryFile, error) {
 		return nil, fmt.Errorf("invalid MemoryFileOpts.DelayedEviction: %v", opts.DelayedEviction)
 	}
 
-	// Truncate the file to 0 bytes first to ensure that it's empty.
-	if err := file.Truncate(0); err != nil {
-		return nil, err
+	if opts.AnonymousMergeable {
+		if file != nil {
+			return nil, fmt.Errorf("MemoryFileOpts.AnonymousMergeable requires nil backing file")
+		}
+		if opts.DiskBackedFile {
+			return nil, fmt.Errorf("MemoryFileOpts.AnonymousMergeable is incompatible with DiskBackedFile")
+		}
+	} else {
+		// Truncate the file to 0 bytes first to ensure that it's empty.
+		if err := file.Truncate(0); err != nil {
+			return nil, err
+		}
 	}
 	f := &MemoryFile{
 		opts: opts,
@@ -478,7 +493,7 @@ func NewMemoryFile(file *os.File, opts MemoryFileOpts) (*MemoryFile, error) {
 
 	go f.releaserMain() // S/R-SAFE: f.mu
 
-	if !opts.DisableIMAWorkAround {
+	if !opts.DisableIMAWorkAround && file != nil {
 		hostmm.IMAWorkAroundForMemFile(file.Fd())
 	}
 	return f, nil
@@ -524,10 +539,12 @@ func (f *MemoryFile) releaserDestroyLocked() {
 		}
 	}
 
-	f.file.Close()
-	// Ensure that any attempts to use f.file.Fd() fail instead of getting a fd
-	// that has possibly been reassigned.
-	f.file = nil
+	if f.file != nil {
+		f.file.Close()
+		// Ensure that any attempts to use f.file.Fd() fail instead of getting a fd
+		// that has possibly been reassigned.
+		f.file = nil
+	}
 	chunks := f.chunksLoad()
 	for i := range chunks {
 		chunk := &chunks[i]
@@ -956,7 +973,21 @@ func (f *MemoryFile) extendChunksLocked(alloc *allocState) error {
 	//
 	// In tests, f.file may be nil.
 	var mapStart uintptr
-	if f.file != nil {
+	if f.opts.AnonymousMergeable {
+		m, _, errno := unix.Syscall6(
+			unix.SYS_MMAP,
+			0,
+			uintptr(incFileSize),
+			unix.PROT_READ|unix.PROT_WRITE,
+			unix.MAP_PRIVATE|unix.MAP_ANONYMOUS,
+			^uintptr(0),
+			0)
+		if errno != 0 {
+			return errno
+		}
+		mapStart = m
+		f.madviseChunkMapping(mapStart, uintptr(incFileSize), alloc.huge)
+	} else if f.file != nil {
 		if err := f.file.Truncate(int64(newFileSize)); err != nil {
 			return err
 		}
@@ -981,7 +1012,7 @@ func (f *MemoryFile) extendChunksLocked(alloc *allocState) error {
 	m := mapStart
 	for i := oldNrChunks; i < newNrChunks; i++ {
 		newChunks[i].huge = alloc.huge
-		if f.file != nil {
+		if f.file != nil || f.opts.AnonymousMergeable {
 			newChunks[i].mapping = m
 			m += chunkSize
 		}
@@ -998,6 +1029,17 @@ func (f *MemoryFile) extendChunksLocked(alloc *allocState) error {
 }
 
 func (f *MemoryFile) madviseChunkMapping(addr, len uintptr, huge bool) {
+	if f.opts.AnonymousMergeable {
+		// Disable transparent huge pages on KSM-mergeable chunks so 4 KiB pages
+		// can be deduplicated cleanly by ksmd.
+		if _, _, errno := unix.Syscall(unix.SYS_MADVISE, addr, len, unix.MADV_NOHUGEPAGE); errno != 0 {
+			log.Warningf("madvise(%#x, %d, MADV_NOHUGEPAGE) failed: %s", addr, len, errno)
+		}
+		if _, _, errno := unix.Syscall(unix.SYS_MADVISE, addr, len, unix.MADV_MERGEABLE); errno != 0 {
+			log.Warningf("madvise(%#x, %d, MADV_MERGEABLE) failed: %s", addr, len, errno)
+		}
+		return
+	}
 	if huge {
 		if f.opts.AdviseHugepage {
 			_, _, errno := unix.Syscall(unix.SYS_MADVISE, addr, len, unix.MADV_HUGEPAGE)
@@ -1140,6 +1182,20 @@ func (f *MemoryFile) Decommit(fr memmap.FileRange) {
 }
 
 func (f *MemoryFile) commitFile(fr memmap.FileRange) error {
+	if f.opts.AnonymousMergeable {
+		f.forEachChunk(fr, func(chunk *chunkInfo, chunkFR memmap.FileRange) bool {
+			addr := chunk.mapping + uintptr(chunkFR.Start&chunkMask)
+			length := uintptr(chunkFR.Length())
+			if _, _, errno := unix.Syscall(unix.SYS_MADVISE, addr, length, unix.MADV_POPULATE_WRITE); errno != 0 {
+				s := chunk.sliceAt(chunkFR)
+				for i := 0; i < len(s); i += hostarch.PageSize {
+					s[i] = 0
+				}
+			}
+			return true
+		})
+		return nil
+	}
 	// "The default operation (i.e., mode is zero) of fallocate() allocates the
 	// disk space within the range specified by offset and len." - fallocate(2)
 	return unix.Fallocate(
@@ -1150,6 +1206,18 @@ func (f *MemoryFile) commitFile(fr memmap.FileRange) error {
 }
 
 func (f *MemoryFile) decommitFile(fr memmap.FileRange) error {
+	if f.opts.AnonymousMergeable {
+		var firstErr error
+		f.forEachChunk(fr, func(chunk *chunkInfo, chunkFR memmap.FileRange) bool {
+			addr := chunk.mapping + uintptr(chunkFR.Start&chunkMask)
+			length := uintptr(chunkFR.Length())
+			if _, _, errno := unix.Syscall(unix.SYS_MADVISE, addr, length, unix.MADV_DONTNEED); errno != 0 && firstErr == nil {
+				firstErr = errno
+			}
+			return true
+		})
+		return firstErr
+	}
 	// "After a successful call, subsequent reads from this range will
 	// return zeroes. The FALLOC_FL_PUNCH_HOLE flag must be ORed with
 	// FALLOC_FL_KEEP_SIZE in mode ..." - fallocate(2)
@@ -1767,13 +1835,17 @@ func (f *MemoryFile) UpdateUsage(memCgIDs map[uint32]struct{}) error {
 	}
 
 	// If we already know of every committed page, skip scanning.
-	currentUsage, err := f.TotalUsage()
-	if err != nil {
-		return err
+	var currentUsage uint64
+	var err error
+	if !f.opts.AnonymousMergeable {
+		currentUsage, err = f.TotalUsage()
+		if err != nil {
+			return err
+		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if currentUsage == f.knownCommittedBytes {
+	if !f.opts.AnonymousMergeable && currentUsage == f.knownCommittedBytes {
 		return nil
 	}
 
@@ -1970,6 +2042,15 @@ func (updateUsageDuringSaveErr) Error() string {
 // Mapped (which is external to MemoryFile). This is generally much cheaper
 // than UpdateUsage, but will not provide a fine-grained breakdown.
 func (f *MemoryFile) TotalUsage() (uint64, error) {
+	if f.opts.AnonymousMergeable {
+		if err := f.UpdateUsage(nil); err != nil {
+			return 0, err
+		}
+		f.mu.Lock()
+		known := f.knownCommittedBytes
+		f.mu.Unlock()
+		return known, nil
+	}
 	// Stat the underlying file to discover the underlying usage. stat(2)
 	// always reports the allocated block count in units of 512 bytes. This
 	// includes pages in the page cache and swapped pages.
@@ -2022,6 +2103,9 @@ func (f *MemoryFile) DataFD(fr memmap.FileRange) (int, error) {
 
 // FD implements memmap.File.FD.
 func (f *MemoryFile) FD() int {
+	if f.file == nil {
+		return -1
+	}
 	return int(f.file.Fd())
 }
 

@@ -407,6 +407,10 @@ type Config struct {
 	// AppHugePages enables support for application huge pages.
 	AppHugePages bool `flag:"app-huge-pages"`
 
+	// KVMAnonymousKSM backs the sandbox MemoryFile with private anonymous
+	// memory advised with MADV_MERGEABLE (Linux KSM). Only supported on KVM.
+	KVMAnonymousKSM KVMAnonymousKSMMode `flag:"kvm-anonymous-ksm"`
+
 	// NVProxy enables support for Nvidia GPUs.
 	NVProxy bool `flag:"nvproxy"`
 
@@ -612,6 +616,9 @@ func (c *Config) Validate() error {
 	if c.Overlay && c.Overlay2.Enabled() {
 		// Deprecated flag was used together with flag that replaced it.
 		return fmt.Errorf("overlay flag has been replaced with overlay2 flag")
+	}
+	if c.KVMAnonymousKSM == KVMAnonymousKSMEnabled && c.Platform != "kvm" {
+		return fmt.Errorf("--kvm-anonymous-ksm=enabled requires --platform=kvm, got %q", c.Platform)
 	}
 	if overlay2 := c.GetOverlay2(); c.FileAccess == FileAccessShared && overlay2.Enabled() {
 		return fmt.Errorf("overlay flag is incompatible with shared file access for rootfs")
@@ -2035,6 +2042,55 @@ func (m LandlockMode) String() string {
 		return "enabled"
 	default:
 		panic(fmt.Sprintf("invalid landlock mode %d", m))
+	}
+}
+
+// KVMAnonymousKSMMode specifies whether KVM sandboxes back MemoryFile with
+// KSM-mergeable private anonymous memory.
+type KVMAnonymousKSMMode int
+
+// KVMAnonymousKSMMode values.
+const (
+	// KVMAnonymousKSMDisabled uses standard memfd-backed MemoryFile.
+	KVMAnonymousKSMDisabled KVMAnonymousKSMMode = iota
+
+	// KVMAnonymousKSMEnabled uses private anonymous mappings advised with
+	// MADV_MERGEABLE for MemoryFile on KVM.
+	KVMAnonymousKSMEnabled
+)
+
+// Set implements flag.Value. Set(String()) should be idempotent.
+func (m *KVMAnonymousKSMMode) Set(v string) error {
+	switch v {
+	case "disabled":
+		*m = KVMAnonymousKSMDisabled
+	case "enabled":
+		*m = KVMAnonymousKSMEnabled
+	default:
+		return fmt.Errorf("invalid kvm-anonymous-ksm mode %q (must be one of: disabled, enabled)", v)
+	}
+	return nil
+}
+
+// Ptr returns a pointer to m.
+func (m KVMAnonymousKSMMode) Ptr() *KVMAnonymousKSMMode {
+	return &m
+}
+
+// Get implements flag.Getter.
+func (m *KVMAnonymousKSMMode) Get() any {
+	return *m
+}
+
+// String implements flag.Value.
+func (m KVMAnonymousKSMMode) String() string {
+	switch m {
+	case KVMAnonymousKSMDisabled:
+		return "disabled"
+	case KVMAnonymousKSMEnabled:
+		return "enabled"
+	default:
+		panic(fmt.Sprintf("invalid kvm-anonymous-ksm mode %d", m))
 	}
 }
 
