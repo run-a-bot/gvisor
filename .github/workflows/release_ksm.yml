@@ -37,9 +37,9 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Run unit tests for KSM changes
+      - name: Run unit tests for fork changes
         run: |
-          bazel test --test_output=errors //pkg/sentry/pgalloc:pgalloc_test //runsc/config:config_test //runsc/boot/filter/config:config_test
+          bazel test --test_output=errors //pkg/sentry/pgalloc:pgalloc_test //runsc/config:config_test //runsc/gofer/fs:btrfs_qgroup_test //runsc/boot/filter/config:config_test
 
       - name: Build optimized release tarball
         run: |

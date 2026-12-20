@@ -115,6 +115,7 @@ type Gofer struct {
 	profileFDs       profile.FDArgs
 	syncFDs          goferSyncFDs
 	stopProfiling    func()
+	btrfsQgroups     map[string]*fsgofer.BtrfsQgroupStats
 }
 
 // Name implements subcommands.Command.
@@ -199,6 +200,14 @@ func (g *Gofer) Execute(_ context.Context, f *flag.FlagSet, args ...any) subcomm
 		}
 		goferToHostRPC = urpc.NewClient(goferToHostRPCSock)
 		mountOpener = makeRPCMountOpener(goferToHostRPC)
+	}
+
+	if conf.BtrfsQgroupStatFS == config.BtrfsQgroupStatFSEnabled {
+		if willReexec {
+			log.Warningf("btrfs-qgroup-statfs skipped because gofer will re-exec")
+		} else {
+			g.btrfsQgroups = probeBtrfsQgroups(spec, g.bundleDir)
+		}
 	}
 
 	var umounter *os.File
@@ -388,6 +397,9 @@ func (g *Gofer) Execute(_ context.Context, f *flag.FlagSet, args ...any) subcomm
 	}
 	hasExtensions := len(extension.Registered()) > 0
 	hostFS, udsCreateEnabled := goferFilterAccess(conf.DirectFS, conf.GetHostUDS().AllowCreate(), hasExtensions, cfgs)
+	if len(g.btrfsQgroups) > 0 && hostFS < filter.HostFSReadOnly {
+		hostFS = filter.HostFSReadOnly
+	}
 	opts := filter.Options{
 		UDSOpenEnabled:   conf.GetHostUDS().AllowOpen(),
 		UDSCreateEnabled: udsCreateEnabled,
@@ -617,6 +629,11 @@ func (g *Gofer) serve(spec *specs.Spec, conf *config.Config, cfgs []connectionCo
 			} else if rejectDirOrSymlinkRoot(cfg, conf.DirectFS, hostFS, udsCreateNarrowed) {
 				connConf = &narrowFsgoferConf
 			}
+			if q, ok := g.btrfsQgroups[filepath.Clean(cfg.mountPath)]; ok {
+				copyConf := *connConf
+				copyConf.BtrfsQgroup = q
+				connConf = &copyConf
+			}
 			connImpl = fsgofer.NewConnectionImpl(connConf)
 			connOpts = fsgofer.ConnectionOpts(cfg.readonly)
 		}
@@ -749,4 +766,46 @@ func (g *goferSyncFDs) syncChroot(gpuHook bool) error {
 		return fmt.Errorf("waiting for runsc to finish filesystem setup: %w", err)
 	}
 	return nil
+}
+
+// probeBtrfsQgroups opens read-only Btrfs qgroup sysfs FDs for all Btrfs-backed
+// container mounts before SetupRootFS pivots away from the host /sys mount.
+func probeBtrfsQgroups(spec *specs.Spec, bundleDir string) map[string]*fsgofer.BtrfsQgroupStats {
+	cache := make(map[fsgofer.BtrfsQgroupKey]*fsgofer.BtrfsQgroupStats)
+	result := make(map[string]*fsgofer.BtrfsQgroupStats)
+
+	probe := func(dest, hostPath string) {
+		if hostPath == "" {
+			return
+		}
+		if !filepath.IsAbs(hostPath) {
+			if dest != "/" || bundleDir == "" {
+				return
+			}
+			hostPath = filepath.Join(bundleDir, hostPath)
+		}
+		stats, err := fsgofer.OpenBtrfsQgroupStats(hostPath, cache)
+		if err != nil {
+			log.Warningf("Failed to probe Btrfs qgroup statfs for %q (%q): %v", dest, hostPath, err)
+			return
+		}
+		if stats != nil {
+			result[filepath.Clean(dest)] = stats
+		}
+	}
+
+	if spec.Root != nil {
+		probe("/", spec.Root.Path)
+	}
+	for i := range spec.Mounts {
+		m := &spec.Mounts[i]
+		if !specutils.HasMountConfig(*m) || m.Destination == "" {
+			continue
+		}
+		probe(m.Destination, m.Source)
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
 }

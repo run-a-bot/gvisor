@@ -8,6 +8,7 @@ package(
 go_library(
     name = "fs",
     srcs = [
+        "btrfs_qgroup.go",
         "lisafs.go",
     ],
     visibility = ["//runsc:__subpackages__"],
@@ -47,6 +48,16 @@ go_test(
     embed = [":fs"],
     deps = [
         "//pkg/lisafs",
+        "@org_golang_x_sys//unix:go_default_library",
+    ],
+)
+
+go_test(
+    name = "btrfs_qgroup_test",
+    size = "small",
+    srcs = ["btrfs_qgroup_test.go"],
+    embed = [":fs"],
+    deps = [
         "@org_golang_x_sys//unix:go_default_library",
     ],
 )
