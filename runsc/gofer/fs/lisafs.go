@@ -101,6 +101,10 @@ type Config struct {
 	// this connection's mount root is neither a directory nor a symlink, to
 	// guard against the path changing type before Mount opens it.
 	RejectDirOrSymlinkRoot bool
+
+	// BtrfsQgroup, when non-nil, overrides StatFS block counts with the
+	// subvolume's live Btrfs qgroup limit and usage.
+	BtrfsQgroup *BtrfsQgroupStats
 }
 
 var procSelfFD *rwfd.FD
@@ -197,6 +201,7 @@ func (i *connectionImpl) Mount(c *lisafs.Connection, mountNode *lisafs.Node) (*l
 		hostFD:         rootHostFD,
 		writableHostFD: atomicbitops.FromInt32(-1),
 		isMountPoint:   true,
+		btrfsQgroup:    i.config.BtrfsQgroup,
 	}
 	mountNode.IncRef() // Ref is transferred to ControlFD.
 	rootFD.ControlFD.Init(c, mountNode, linux.FileMode(stat.Mode), rootFD)
@@ -266,6 +271,9 @@ type controlFDLisa struct {
 	// isMountpoint indicates whether this FD represents the mount point for its
 	// owning connection. isMountPoint is immutable.
 	isMountPoint bool
+
+	// btrfsQgroup holds optional live Btrfs qgroup sysfs FDs for this mount.
+	btrfsQgroup *BtrfsQgroupStats
 }
 
 var _ lisafs.ControlFDImpl = (*controlFDLisa)(nil)
@@ -302,6 +310,7 @@ func newControlFDLisa(hostFD int, parent *controlFDLisa, name string, mode linux
 	})
 	childFD.hostFD = hostFD
 	childFD.writableHostFD = atomicbitops.FromInt32(-1)
+	childFD.btrfsQgroup = parent.btrfsQgroup
 	// Conn returns parent.ControlFD.conn, whose server rename lock is required
 	// on entry. checklocks does not retain that identity across the accessor.
 	childFD.ControlFD.Init(parent.Conn(), childNode, mode, childFD) // +checklocksignore
@@ -905,6 +914,9 @@ func (fd *controlFDLisa) StatFS() (lisafs.StatFS, error) {
 	var s unix.Statfs_t
 	if err := unix.Fstatfs(fd.hostFD, &s); err != nil {
 		return lisafs.StatFS{}, err
+	}
+	if fd.btrfsQgroup != nil {
+		fd.btrfsQgroup.Apply(&s)
 	}
 
 	return lisafs.StatFS{

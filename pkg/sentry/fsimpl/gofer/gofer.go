@@ -500,6 +500,10 @@ type InternalFilesystemOptions struct {
 	// TODO(b/354724938): Remove this option once there are no callers who
 	// rely on this behavior.
 	OpenSocketsByConnecting bool
+
+	// If BtrfsQgroupStatFS is true, directfs delegates StatFS on Btrfs mounts
+	// to the gofer so enforced Btrfs qgroup limits and usage are reported.
+	BtrfsQgroupStatFS bool
 }
 
 // _V9FS_DEFUID and _V9FS_DEFGID (from Linux's fs/9p/v9fs.h) are the default

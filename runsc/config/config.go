@@ -411,6 +411,10 @@ type Config struct {
 	// memory advised with MADV_MERGEABLE (Linux KSM). Only supported on KVM.
 	KVMAnonymousKSM KVMAnonymousKSMMode `flag:"kvm-anonymous-ksm"`
 
+	// BtrfsQgroupStatFS reports enforced Btrfs qgroup limits and usage in
+	// statfs/fstatfs for Btrfs-backed container mounts.
+	BtrfsQgroupStatFS BtrfsQgroupStatFSMode `flag:"btrfs-qgroup-statfs"`
+
 	// NVProxy enables support for Nvidia GPUs.
 	NVProxy bool `flag:"nvproxy"`
 
@@ -2091,6 +2095,55 @@ func (m KVMAnonymousKSMMode) String() string {
 		return "enabled"
 	default:
 		panic(fmt.Sprintf("invalid kvm-anonymous-ksm mode %d", m))
+	}
+}
+
+// BtrfsQgroupStatFSMode controls whether Btrfs-backed container mounts report
+// enforced Btrfs qgroup limits and usage via statfs/fstatfs.
+type BtrfsQgroupStatFSMode int
+
+// BtrfsQgroupStatFSMode values.
+const (
+	// BtrfsQgroupStatFSDisabled reports the host filesystem's native statfs.
+	BtrfsQgroupStatFSDisabled BtrfsQgroupStatFSMode = iota
+
+	// BtrfsQgroupStatFSEnabled overrides statfs/fstatfs block counts on Btrfs
+	// mounts with the subvolume's live qgroup limit and usage.
+	BtrfsQgroupStatFSEnabled
+)
+
+// Set implements flag.Value. Set(String()) should be idempotent.
+func (m *BtrfsQgroupStatFSMode) Set(v string) error {
+	switch v {
+	case "disabled":
+		*m = BtrfsQgroupStatFSDisabled
+	case "enabled":
+		*m = BtrfsQgroupStatFSEnabled
+	default:
+		return fmt.Errorf("invalid btrfs-qgroup-statfs mode %q (must be one of: disabled, enabled)", v)
+	}
+	return nil
+}
+
+// Ptr returns a pointer to m.
+func (m BtrfsQgroupStatFSMode) Ptr() *BtrfsQgroupStatFSMode {
+	return &m
+}
+
+// Get implements flag.Getter.
+func (m *BtrfsQgroupStatFSMode) Get() any {
+	return *m
+}
+
+// String implements flag.Value.
+func (m BtrfsQgroupStatFSMode) String() string {
+	switch m {
+	case BtrfsQgroupStatFSDisabled:
+		return "disabled"
+	case BtrfsQgroupStatFSEnabled:
+		return "enabled"
+	default:
+		panic(fmt.Sprintf("invalid btrfs-qgroup-statfs mode %d", m))
 	}
 }
 

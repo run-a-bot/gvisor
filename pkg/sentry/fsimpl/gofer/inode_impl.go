@@ -525,7 +525,7 @@ func (i *inode) statfs(ctx context.Context) (linux.Statfs, error) {
 	case *lisafsInode:
 		return it.statfs(ctx)
 	case *directfsInode:
-		return it.statfs()
+		return it.statfs(ctx)
 	default:
 		panic("unknown inode implementation")
 	}

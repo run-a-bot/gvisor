@@ -147,6 +147,7 @@ func RegisterFlags(flagSet *flag.FlagSet) {
 	flagSet.Var(KVMAnonymousKSMDisabled.Ptr(), "kvm-anonymous-ksm", "on KVM, back sandbox MemoryFile with private anonymous memory advised with MADV_MERGEABLE for Linux KSM deduplication: disabled (default) or enabled.")
 
 	// Flags that control sandbox runtime behavior: FS related.
+	flagSet.Var(BtrfsQgroupStatFSDisabled.Ptr(), "btrfs-qgroup-statfs", "report enforced Btrfs qgroup limits and usage in statfs/fstatfs for Btrfs-backed mounts: disabled (default) or enabled.")
 	flagSet.Var(fileAccessTypePtr(FileAccessExclusive), "file-access", "specifies which filesystem validation to use for the root mount: exclusive (default), shared.")
 	flagSet.Var(fileAccessTypePtr(FileAccessShared), "file-access-mounts", "specifies which filesystem validation to use for volumes other than the root mount: shared (default), exclusive.")
 	flagSet.Bool("overlay", false, "DEPRECATED: use --overlay2=all:memory to achieve the same effect")
