@@ -640,6 +640,7 @@ func (c *containerMounter) createMountNamespace(ctx context.Context, conf *confi
 						ContainerName: c.containerName,
 						Path:          "/",
 					},
+					BtrfsQgroupStatFS: conf.BtrfsQgroupStatFS == config.BtrfsQgroupStatFSEnabled,
 				},
 			},
 		}
@@ -1290,6 +1291,7 @@ func getMountNameAndOptions(spec *specs.Spec, conf *config.Config, m *mountInfo,
 				ContainerName: containerName,
 				Path:          m.mount.Destination,
 			},
+			BtrfsQgroupStatFS: conf.BtrfsQgroupStatFS == config.BtrfsQgroupStatFSEnabled,
 		}
 
 	case cgroupfs.Name:
